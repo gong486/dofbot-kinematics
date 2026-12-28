@@ -86,4 +86,3 @@ python report.py --folder runs/fresh --output runs/fresh.html
 | [report.py](report.py) · [viewer.html](viewer.html) | 将逐目标误差和搬运轨迹打包成离线交互页 |
 | [archive.py](archive.py) | 核对早期 PyBullet 导出的位姿和轨迹。旧数据只保留汇总与降采样轨迹，独立于本次训练 |
 | [test_arm.py](test_arm.py) | 仿真参考点、雅可比差分、不可达目标、关节限位和结果回归测试 |
-
