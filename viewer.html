@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dofbot · 逆运动学误差分析</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f6;color:#142b40;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(100% - 28px,960px);margin:32px auto}
+header,section{padding:clamp(16px,4vw,34px);border-radius:16px}
+header{background:#102c42;color:white}
+strong{letter-spacing:2px;font-size:12px;color:#80dece}
+h1,h2,p{margin:0}h1{font-size:clamp(23px,4vw,34px);margin:6px 0}h2{font-size:20px}
+header p{color:#c3d6e2}section{background:white;margin-top:16px;border:1px solid #dee6e9}
+.controls,.line,.pair{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.controls{padding:18px 0;flex-wrap:wrap}label{flex:1;min-width:160px}
+input{display:block;width:100%;margin:12px 0 0;accent-color:#007c72;cursor:pointer}
+output{font-weight:700;color:#006960;margin-left:8px}
+button{border-radius:8px;border:1px solid #bccbd3;color:#183955;padding:8px 12px;background:white;font:inherit;cursor:pointer}
+button:hover{background:#e6f5f3}
+.row{display:grid;grid-template-columns:175px 1fr 72px;align-items:center;gap:12px;margin:14px 0}
+.row b{text-align:right}.rail,.bar{height:14px;border-radius:3px;background:#edf1f4}.bar{background:#6889a6}
+.row:nth-child(7) .bar{background:#008272}.row:last-child .bar{background:#c47538}
+.note{font-size:14px;color:#50657b;margin-top:16px}
+svg{display:block;width:100%;overflow:visible}text{font-size:13px;fill:#50657b}
+.pair>div{width:50%}.pair{padding-top:10px}
+@media(max-width:620px){.row{font-size:13px;grid-template-columns:133px 1fr 49px;gap:6px}.pair{display:block}.pair>div{width:100%}.line{flex-wrap:wrap}main{margin:14px auto}button{font-size:13px}}
+</style>
+<main>
+<header><strong>DOFBOT &nbsp; / &nbsp; 05 DOF</strong>
+<h1>夹爪离目标还有多远？</h1><p>同一批 1,000 个可达位姿。拖动两个滑块，比较各方法同时满足位置与姿态要求的比例。</p></header>
+<section>
+<div class="line"><h2>01　逆运动学达标率</h2><button id="loose">切换至 10 mm / 5°</button></div>
+<div class="controls">
+<label>位置容差<output id="mm"></output><input type="range" min="0.1" max="10" value="1" step="0.1" id="distance"></label>
+<label>姿态容差<output id="deg"></output><input type="range" min="0.1" max="5" value="1" step="0.1" id="angle"></label></div>
+<div id="chart"></div>
+<p class="note" id="delta" aria-live="polite"></p>
+<p class="note">解析法利用已知结构直接求解。绿色表示分别修正两组关节角后再选解。橙色只改变求解器假定的工具长度，评测仍使用 95 mm。</p>
+</section>
+<section>
+<h2>02　方块搬运轨迹</h2>
+<p class="note">独立的 PyBullet 仿真记录，采用受限几何求解器。拖动时间轴可查看夹爪和方块的位置。</p>
+<div class="pair"><div id="topView"></div><div id="height"></div></div>
+<label>仿真时间<output id="sec"></output><input type="range" min="0" id="time"></label>
+<p class="note" id="status"></p>
+</section>
+</main>
+<script>
+const [sets,trace]=/*DATA*/;
+const el=id=>document.getElementById(id);
+const distance=el('distance'),angle=el('angle'),time=el('time');
+function compare(){
+ const x=+distance.value,y=+angle.value;
+ el('mm').value=x.toFixed(1)+' mm';el('deg').value=y.toFixed(1)+'°';
+ const counts=[];
+ el('chart').replaceChildren();
+ for(const [name,points] of Object.entries(sets)){
+  const count=points.filter(([d,a])=>d<=x&&a<=y).length;
+  const rate=(count/points.length*100).toFixed(1)+'%';
+  counts.push(count);
+  const row=document.createElement('div');row.className='row';
+  row.innerHTML='<span>'+name+'</span><div class="rail"><div class="bar" style="width:'+rate+'"></div></div><b>'+rate+'</b>';
+  row.title=count+' / '+points.length;el('chart').append(row);
+ }
+ el('delta').textContent='直接选解通过 '+counts[3]+' 个目标，双候选修正后通过 '+counts[6]+' 个，仍有 '+(1000-counts[6])+' 个未达标。';
+ el('loose').textContent=x===10&&y===5?'切换至 1 mm / 1°':'切换至 10 mm / 5°';
+}
+el('loose').onclick=()=>{const reset=+distance.value===10&&+angle.value===5;distance.value=reset?1:10;angle.value=reset?1:5;compare()};
+distance.oninput=angle.oninput=compare;compare();
+const teal='#008272',gold='#c47538';
+function plot(id,title,series){
+ let html='<svg viewBox="0 0 380 224" role="img" aria-label="'+title+'"><text x="12" y="20">'+title+'</text>';
+ for(let y=40;y<=200;y+=40)html+='<path stroke="#e4eaef" d="M12 '+y+'H365"/>';
+ for(const [key,color,xy] of series){
+  html+='<polyline fill="none" stroke="'+color+'" stroke-width="2.5" points="'+trace.map(xy).join(' ')+'"/><circle r="6" stroke="white" stroke-width="2" id="'+key+'" fill="'+color+'"/>';
+ }
+ el(id).innerHTML=html+'</svg>';
+ return i=>{for(const [key,color,xy] of series){
+ const [x,y]=xy(trace[i]);el(key).setAttribute('cx',x);el(key).setAttribute('cy',y);
+ }};
+}
+const xs=trace.flatMap(r=>[r[1],r[4]]),ys=trace.flatMap(r=>[r[2],r[5]]);
+const mid=a=>(Math.max(...a)+Math.min(...a))/2;
+const scale=Math.min(325/(Math.max(...xs)-Math.min(...xs)),154/(Math.max(...ys)-Math.min(...ys)));
+const plan=(x,y)=>[190+scale*(x-mid(xs)),120-scale*(y-mid(ys))];
+const topMap=plot('topView','俯视轨迹　·　绿色为夹爪，橙色为方块',[
+ ['tcp',teal,r=>plan(r[1],r[2])],['cube',gold,r=>plan(r[4],r[5])]]);
+const [tx,ty]=plan(200,-100);
+el('topView').querySelector('svg').insertAdjacentHTML('beforeend','<circle cx="'+tx+'" cy="'+ty+'" r="9" stroke="#50657b" stroke-dasharray="3 2" fill="none"/><text x="'+(tx+14)+'" y="'+(ty+5)+'">目标</text>');
+const zMap=plot('height','方块中心高度　·　0 – 80 mm',[
+ ['z',gold,r=>[12+r[0]*13.6,200-r[6]*2]]]);
+time.max=trace.length-1;time.value=trace.findIndex(r=>r[6]>60);
+time.oninput=()=>{
+ const i=+time.value,r=trace[i];topMap(i);zMap(i);
+ el('sec').value=r[0].toFixed(2)+' s';
+ el('status').textContent='方块中心高度 '+r[6].toFixed(2)+' mm　·　距目标的水平距离 '+Math.hypot(r[4]-200,r[5]+100).toFixed(2)+' mm';
+};time.oninput();
+</script></html>
