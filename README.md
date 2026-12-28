@@ -1,60 +1,62 @@
-# Dofbot 五自由度机械臂的逆运动学与末端精度分析
+# Dofbot | Inverse Kinematics for a Five-Axis Robot Arm
 
-给定夹爪的位置和朝向，五个关节各该转到多少度？这个项目在同一台虚拟机械臂上比较了三种解法，分别是根据连杆结构直接求解，从一个初始姿态迭代逼近，以及让神经网络先预测关节角、再用几何模型修正。
+A comparison of closed-form inverse kinematics, numerical optimization, and learned joint proposals on 1,000 reachable poses. The benchmark measures where the gripper ends up and which way it points.
 
-最值得看的是 **40 号目标**。两组解的肘关节相差约 120°，夹爪却落在完全相同的位置，朝向也一致。在 1,000 个测试目标中，有 432 个找到了两组满足关节限位的解。用一组关节角做标准答案，另一组正确的解就会被判错。
+**432 targets had two valid joint configurations.** For target 40, the elbow angles differ by about 120°, yet both solutions put the gripper in the same pose. Training against a single reference configuration can penalize a perfectly good answer.
 
-| 40 号目标 | 底座 | 肩 | 肘 | 腕俯仰 | 腕旋转 |
+| Target 40 · radians | Base | Shoulder | Elbow | Wrist pitch | Wrist roll |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 生成目标时的关节角（rad） | −0.4728 | 1.0028 | 2.6169 | −0.0506 | 2.0284 |
-| 解析求得的另一组解（rad） | −0.4728 | 2.0498 | 0.5231 | 0.9963 | 2.0284 |
+| Sampled configuration | −0.4728 | 1.0028 | **2.6169** | −0.0506 | 2.0284 |
+| Alternative analytical solution | −0.4728 | 2.0498 | **0.5231** | 0.9963 | 2.0284 |
 
-直接运行 `python demo.py 40` 可以看到两组解、网络预测和修正结果。也可以下载 [交互报告](report.html) 后用浏览器打开，拖动容差滑块，或回看一次方块搬运过程。
+[Interactive report](report.html) · [Report preview](results/preview.png) · [Per-target errors](results/errors.csv) · [Reproduce the benchmark](#reproduce-the-benchmark)
 
-## 从抓放实验到误差分析
+## From a block transfer to a pose benchmark
 
-抓放实验的目标是让夹爪把绿色方块从桌面一侧移到另一侧。下面两张图分别是提起和松开之后的仿真画面。方块中心最高离桌面约 65.26 mm，最后离目标中心还有 6.61 mm 的水平偏差。
+In a PyBullet simulation, the gripper lifted a block to a peak center height of 65.26 mm and set it down 6.61 mm from its target in the horizontal plane.
 
-| 提起方块 · 10.0 s | 放置并收回机械臂 · 25.7 s |
+| Lift · 10.0 s | Release and retreat · 25.7 s |
 | --- | --- |
-| ![提起方块](results/lift.png) | ![收回机械臂](results/final.png) |
+| ![Gripper holding the green block](results/lift.png) | ![Block resting near the target after release](results/final.png) |
 
-这次搬运由带关节限位的数值逆解控制，PyBullet 负责接触和摩擦。方块的落点还受夹爪闭合、搬运和释放影响。要单独看逆解准不准，可以先拿掉方块，把求得的关节角代回正运动学，直接量夹爪和目标的距离及相对转角。
+This transfer used a joint-limited numerical solver. Contact, friction, and the timing of release all affected the final placement. To isolate the solver, the benchmark removes the block and feeds each predicted joint configuration through forward kinematics.
 
-早期训练留下的 [仿真评测记录](results/archive.json) 里，1,000 个目标全部通过了 10 mm、5° 的要求。把位置和姿态容差收紧到 1 mm、1°，只剩 639 个通过。于是后面的实验保留了每个目标的误差，也把“选哪组关节角”和“选完以后怎么修正”拆开测试。
+An [earlier model evaluation](results/archive.json) passed every target within 10 mm and 5°. Tightening those limits to 1 mm and 1° left 639 passes. That prompted a second experiment separating candidate selection from geometric refinement.
 
-## 项目工作与方法设计
+## How much does refinement help?
 
-- **几何建模**　从仿真模型提取五个旋转轴、安装偏移和工具中心位置。直接用理想连杆长度会丢掉安装偏移，因此正运动学保留了模型中的实际数值。用原仿真记录交叉核验 1,000 组目标，最大位置差小于 0.00002 mm。
-- **解析逆解**　中间三个关节的转轴平行。先利用侧向偏移求底座角，扣除腕部和工具长度，再在竖直平面内解两连杆三角形。枚举底座与肘部的分支，检查关节限位，最后用正运动学回代。无可行解时返回空标记。
-- **学习逆解**　用 60,000 组随机关节角训练残差 MLP，先学习正运动学，再冻结正向网络，训练逆向网络一次给出两组候选。底座和腕旋转用正余弦编码，避免角度越过 ±π 时特征突变。推理时先由正向网络估计哪组候选更接近目标。
-- **局部修正**　用几何雅可比和阻尼最小二乘更新关节角。每步限制关节变化量，若加权误差升高则保留原解。双候选方案对两条分支分别修正，对每条分支取两项归一化误差的最大值，选择该值更小的一条。
+The table uses **one newly trained pair of networks** throughout. Each trained for 80 epochs on 60,000 sampled configurations with seed 42. The test poses come from a separate draw of 1,000 joint configurations using seed 2025. Every target is reachable by construction.
 
-## 对照实验
-
-以下结果来自本仓库重新训练的模型。正向、逆向网络各训练 80 轮，训练种子为 42。测试固定种子 2025，在关节范围内均匀采样 1,000 组角度，再用正运动学生成目标。旧模型和本次训练配置不同，表中所有学习方法共享本次训练的同一批候选。
-
-| 方法 | 平均位置误差 | 位置误差 P95 | 1 mm 且 1° 内 | 10 mm 且 5° 内 |
+| Method | Mean position error | 95th percentile | Within 1 mm and 1° | Within 10 mm and 5° |
 | --- | ---: | ---: | ---: | ---: |
-| 解析逆解 | <0.001 mm | <0.001 mm | 1,000 | 1,000 |
-| 关节中点起步，迭代 30 步 | 240.579 mm | 500.943 mm | 103 | 112 |
-| 网络直接选解 | 2.322 mm | 4.834 mm | 124 | 988 |
-| 只用几何模型重排两组候选 | 2.322 mm | 4.834 mm | 124 | 988 |
-| 仅修正选中的候选，2 步 | 0.277 mm | 1.183 mm | 923 | 999 |
-| 两组候选各修正 2 步 | 0.275 mm | 1.183 mm | **924** | 999 |
-| 两组各修正 2 步，工具长度多估 2 mm | 2.100 mm | 2.342 mm | 0 | 999 |
+| Closed-form IK | <0.001 mm | <0.001 mm | 1,000 | 1,000 |
+| Joint midpoints, 30 iterations | 240.579 mm | 500.943 mm | 103 | 112 |
+| Learned selection | 2.322 mm | 4.834 mm | 124 | 988 |
+| Geometric reranking alone | 2.322 mm | 4.834 mm | 124 | 988 |
+| Refine selected candidate twice | 0.277 mm | 1.183 mm | **923** | 999 |
+| Refine both candidates twice each | 0.275 mm | 1.183 mm | **924** | 999 |
+| Both refined, tool length overestimated by 2 mm | 2.100 mm | 2.342 mm | 0 | 999 |
 
-**只修正选中的分支，已经拿到了大部分收益。** 两组都算一遍只多通过一个目标。直接看 786 号目标更容易理解局部迭代的限制。它有两个可行分支，但网络选中的初值偏差很大，两步修正后仍然偏了 19.39 mm 和 10.95°。
+**Refining the second branch added one pass.** The first two updates on the selected branch accounted for nearly all the improvement. Target 786 shows a failure case. The network starts far from either feasible solution, and two local updates leave errors of 19.39 mm and 10.95°.
 
-还有一个影响更大的因素。把求解器里的工具长度从 95 mm 改成 97 mm，评测仍用 95 mm，宽松标准下的通过数仍然是 999，严格标准下却从 924 降到 0。只汇报第一组数字，几乎看不出这次标定偏差。
+Calibration had a much larger effect. Changing the solver's assumed tool length from 95 to 97 mm while evaluating at 95 mm preserved all 999 passes at the looser tolerance. Under the tighter criterion the count fell from 924 to zero.
 
-在结构已知、目标可达的这组实验里，**解析解最合适**。它和生成目标的模型共用几何参数，接近零的残差反映数学一致性。关节中点只是固定单起点对照，各方法计算量不同。这里没有测试实机精度、避碰或连续轨迹的平滑性，也没有用一次仿真抓放估计成功率。
+For this known geometry, the closed-form method is the strongest choice. It shares parameters with the target generator, so its near-zero residual measures mathematical consistency. The midpoint baseline uses a single fixed starting point. The methods have different compute budgets, and the tests cover neither collision avoidance nor hardware accuracy.
 
-[逐目标误差](results/errors.csv) · [全部统计](results/summary.json) · [交互报告预览](results/preview.png)
+## Solver design
 
-## 运行与复现
+| Component | Implementation |
+| --- | --- |
+| [Forward model](arm.py) | Preserve the five joint axes, mounting offsets, and tool center from the simulation. The maximum position difference against 1,000 archived target poses was below 0.00002 mm. |
+| [Analytical inverse](analytic.py) | Use the three parallel pitch axes to reduce the problem to a planar triangle. Enumerate base and elbow branches, enforce limits, and check each solution by forward substitution. |
+| [Networks](networks.py) · [Training](learn.py) | Train a residual forward model, freeze it, and score two inverse proposals per target. Sine and cosine pairs keep the periodic joints continuous across ±π. |
+| [Benchmark](benchmark.py) · [Demo](demo.py) | Apply damped least squares with a spatial Jacobian. Reject steps that increase weighted error. Rank refined candidates by their larger normalized pose error. |
+| [Report](report.py) · [Template](viewer.html) | Combine the tolerance controls and the separate, downsampled block-transfer trace in a standalone page. |
+| [Archive audit](archive.py) · [Tests](test_arm.py) | Cross-check simulation records, numerical derivatives, limits, unreachable poses, and replay results. |
 
-在项目根目录执行。已在 Python 3.13、NumPy 2.2.6、SciPy 1.16.2 和 PyTorch 2.11 CPU 环境测试。
+## Reproduce the benchmark
+
+The [saved proposals](results/starts.csv) contain two five-angle predictions and the selected branch per target. The replay regenerates target poses from the seed, so it needs neither a simulator nor trained weights.
 
 ```bash
 python -m pip install -r requirements.txt
@@ -65,9 +67,10 @@ python benchmark.py
 python report.py --folder runs/replay --output runs/replay.html
 ```
 
-默认从 [候选关节角](results/starts.csv) 开始复算，不需要原始权重或仿真器。每行包含两个五维候选和网络选择的分支编号，目标由固定种子重新生成。结果写入 `runs/replay/`，交互页写入 `runs/replay.html`。
+Open `runs/replay.html` to adjust the tolerances. Compare `runs/replay/summary.json` with the [reference statistics](results/summary.json).
 
-重新训练时运行以下命令。训练会生成新的关节角样本与模型，结果可能随运行环境变化。建议保留默认结果用于逐项核对。
+<details>
+<summary>Train a new pair of networks</summary>
 
 ```bash
 python -m pip install -r requirements-train.txt
@@ -76,13 +79,6 @@ python benchmark.py --starts runs/starts.csv --out runs/fresh
 python report.py --folder runs/fresh --output runs/fresh.html
 ```
 
-## 代码结构
+Tested with Python 3.13, NumPy 2.2.6, SciPy 1.16.2, and PyTorch 2.11 on CPU. New training runs may vary across environments. The archived PyBullet data and the fresh training pipeline are independent.
 
-| 文件 | 用途 |
-| --- | --- |
-| [arm.py](arm.py) · [analytic.py](analytic.py) | 正运动学、空间雅可比、阻尼迭代和分支解析解 |
-| [networks.py](networks.py) · [learn.py](learn.py) | 残差网络、关节编码、两阶段训练及候选导出 |
-| [demo.py](demo.py) · [benchmark.py](benchmark.py) | 单目标检查、批量对照和工具长度扰动 |
-| [report.py](report.py) · [viewer.html](viewer.html) | 将逐目标误差和搬运轨迹打包成离线交互页 |
-| [archive.py](archive.py) | 核对早期 PyBullet 导出的位姿和轨迹。旧数据只保留汇总与降采样轨迹，独立于本次训练 |
-| [test_arm.py](test_arm.py) | 仿真参考点、雅可比差分、不可达目标、关节限位和结果回归测试 |
+</details>
